@@ -335,16 +335,13 @@ class MusicWidgetProvider : AppWidgetProvider() {
                     if (isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
                 )
 
-                // Application de la couleur sur les 3 icônes
                 setInt(R.id.btn_prev, "setColorFilter", btnColor)
                 setInt(R.id.btn_play_pause, "setColorFilter", btnColor)
                 setInt(R.id.btn_next, "setColorFilter", btnColor)
 
-                // Visibilité des boutons Précédent / Suivant
                 setViewVisibility(R.id.btn_prev, if (showPrev) View.VISIBLE else View.GONE)
                 setViewVisibility(R.id.btn_next, if (showNext) View.VISIBLE else View.GONE)
 
-                // Ajustement dynamique de la taille
                 setViewLayoutWidth(R.id.btn_prev, btnSizePx.toFloat(), android.util.TypedValue.COMPLEX_UNIT_PX)
                 setViewLayoutHeight(R.id.btn_prev, btnSizePx.toFloat(), android.util.TypedValue.COMPLEX_UNIT_PX)
                 setViewLayoutWidth(R.id.btn_play_pause, playSizePx.toFloat(), android.util.TypedValue.COMPLEX_UNIT_PX)
