@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.media.MediaMetadata
@@ -16,271 +17,28 @@ import android.os.Bundle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.util.TypedValue
-import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.RemoteViews
 import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Switch
 import android.widget.TextView
-import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 
-class MainActivity : AppCompatActivity() {
-
-    private val colorPalette = listOf(
-        "Blanc" to "#FFFFFF",
-        "Noir" to "#000000",
-        "Gris clair" to "#CCCCCC",
-        "Bleu ciel" to "#4FC3F7",
-        "Vert menthe" to "#81C784",
-        "Rouge corail" to "#E57373",
-        "Or / Jaune" to "#FFD54F",
-        "Violet" to "#BA68C8"
-    )
-
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-
-        val prefs = getSharedPreferences("MusicWidgetPrefs", Context.MODE_PRIVATE)
-
-        val scroll = ScrollView(this)
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(50, 70, 50, 70)
-        }
-
-        // Section 1 : Permissions
-        val headerPerm = TextView(this).apply {
-            text = "1. Configuration système"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, 12)
-        }
-
-        val info = TextView(this).apply {
-            text = "Autorisez l'accès aux notifications pour détecter VLC, Samsung Music, Pulsar, YouTube, etc."
-            textSize = 14f
-            setPadding(0, 0, 0, 16)
-        }
-
-        val btnPerm = Button(this).apply {
-            text = "Ouvrir les réglages d'accès"
-            setOnClickListener {
-                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-            }
-        }
-
-        // Section 2 : Fond et Transparence
-        val headerBg = TextView(this).apply {
-            text = "2. Fond et transparence"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 44, 0, 12)
-        }
-
-        var selectedBgColor = prefs.getString("bg_color", "#000000") ?: "#000000"
-        val bgColorLabel = TextView(this).apply {
-            text = "Couleur du fond ($selectedBgColor) :"
-            textSize = 15f
-            setPadding(0, 8, 0, 8)
-        }
-        val bgColorRow = createColorPickerRow(colorPalette) { hex ->
-            selectedBgColor = hex
-            bgColorLabel.text = "Couleur du fond ($hex) :"
-        }
-
-        val currentAlpha = prefs.getInt("bg_alpha", 0) // 0% = transparent par défaut
-        val bgAlphaLabel = TextView(this).apply {
-            text = "Opacité du fond : ${currentAlpha}% (0% = invisible)"
-            textSize = 15f
-            setPadding(0, 20, 0, 8)
-        }
-        val seekBgAlpha = SeekBar(this).apply {
-            max = 100
-            progress = currentAlpha.coerceIn(0, 100)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    bgAlphaLabel.text = "Opacité du fond : ${p}% (0% = invisible)"
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-
-        // Section 3 : Boutons et Police
-        val headerBtn = TextView(this).apply {
-            text = "3. Boutons et taille de police"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 44, 0, 12)
-        }
-
-        val switchPrev = Switch(this).apply {
-            text = "Afficher le bouton Précédent"
-            isChecked = prefs.getBoolean("show_prev", true)
-            setPadding(0, 10, 0, 10)
-        }
-
-        val switchNext = Switch(this).apply {
-            text = "Afficher le bouton Suivant"
-            isChecked = prefs.getBoolean("show_next", true)
-            setPadding(0, 10, 0, 16)
-        }
-
-        val currentBtnSize = prefs.getInt("btn_size", 44)
-        val sizeLabel = TextView(this).apply {
-            text = "Taille des boutons : ${currentBtnSize}dp"
-            textSize = 15f
-        }
-        val seekSize = SeekBar(this).apply {
-            max = 40 // 28dp à 68dp
-            progress = (currentBtnSize - 28).coerceIn(0, 40)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    sizeLabel.text = "Taille des boutons : ${p + 28}dp"
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-
-        val currentFontSize = prefs.getInt("title_size", 16)
-        val fontLabel = TextView(this).apply {
-            text = "Taille de la police (Titre) : ${currentFontSize}sp"
-            textSize = 15f
-            setPadding(0, 16, 0, 0)
-        }
-        val seekFont = SeekBar(this).apply {
-            max = 14 // 12sp à 26sp
-            progress = (currentFontSize - 12).coerceIn(0, 14)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    fontLabel.text = "Taille de la police (Titre) : ${p + 12}sp"
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-
-        // Section 4 : Couleurs des éléments
-        val headerColor = TextView(this).apply {
-            text = "4. Couleurs des boutons et textes"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 44, 0, 12)
-        }
-
-        var selectedBtnColor = prefs.getString("btn_color", "#FFFFFF") ?: "#FFFFFF"
-        var selectedTitleColor = prefs.getString("title_color", "#FFFFFF") ?: "#FFFFFF"
-        var selectedArtistColor = prefs.getString("artist_color", "#E0E0E0") ?: "#E0E0E0"
-
-        val btnColorTitle = TextView(this).apply {
-            text = "Couleur des boutons ($selectedBtnColor) :"
-            textSize = 15f
-            setPadding(0, 8, 0, 8)
-        }
-        val btnColorRow = createColorPickerRow(colorPalette) { hex ->
-            selectedBtnColor = hex
-            btnColorTitle.text = "Couleur des boutons ($hex) :"
-        }
-
-        val titleColorLabel = TextView(this).apply {
-            text = "Couleur du titre ($selectedTitleColor) :"
-            textSize = 15f
-            setPadding(0, 20, 0, 8)
-        }
-        val titleColorRow = createColorPickerRow(colorPalette) { hex ->
-            selectedTitleColor = hex
-            titleColorLabel.text = "Couleur du titre ($hex) :"
-        }
-
-        val artistColorLabel = TextView(this).apply {
-            text = "Couleur de l'artiste ($selectedArtistColor) :"
-            textSize = 15f
-            setPadding(0, 20, 0, 8)
-        }
-        val artistColorRow = createColorPickerRow(colorPalette) { hex ->
-            selectedArtistColor = hex
-            artistColorLabel.text = "Couleur de l'artiste ($hex) :"
-        }
-
-        // Bouton Appliquer
-        val btnSave = Button(this).apply {
-            text = "Appliquer au widget"
-            setPadding(0, 32, 0, 32)
-            setOnClickListener {
-                prefs.edit().apply {
-                    putString("bg_color", selectedBgColor)
-                    putInt("bg_alpha", seekBgAlpha.progress)
-                    putBoolean("show_prev", switchPrev.isChecked)
-                    putBoolean("show_next", switchNext.isChecked)
-                    putInt("btn_size", seekSize.progress + 28)
-                    putInt("title_size", seekFont.progress + 12)
-                    putString("btn_color", selectedBtnColor)
-                    putString("title_color", selectedTitleColor)
-                    putString("artist_color", selectedArtistColor)
-                    apply()
-                }
-                MusicWidgetProvider.updateAllWidgets(this@MainActivity)
-                Toast.makeText(this@MainActivity, "Widget mis à jour !", Toast.LENGTH_SHORT).show()
-            }
-        }
-
-        val spacer = View(this).apply {
-            layoutParams = LinearLayout.LayoutParams(1, 40)
-        }
-
-        root.addView(headerPerm)
-        root.addView(info)
-        root.addView(btnPerm)
-        root.addView(headerBg)
-        root.addView(bgColorLabel)
-        root.addView(bgColorRow)
-        root.addView(bgAlphaLabel)
-        root.addView(seekBgAlpha)
-        root.addView(headerBtn)
-        root.addView(switchPrev)
-        root.addView(switchNext)
-        root.addView(sizeLabel)
-        root.addView(seekSize)
-        root.addView(fontLabel)
-        root.addView(seekFont)
-        root.addView(headerColor)
-        root.addView(btnColorTitle)
-        root.addView(btnColorRow)
-        root.addView(titleColorLabel)
-        root.addView(titleColorRow)
-        root.addView(artistColorLabel)
-        root.addView(artistColorRow)
-        root.addView(spacer)
-        root.addView(btnSave)
-
-        scroll.addView(root)
-        setContentView(scroll)
-    }
-
-    private fun createColorPickerRow(
-        palette: List<Pair<String, String>>,
-        onSelect: (String) -> Unit
-    ): LinearLayout {
-        return LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            for ((_, hex) in palette) {
-                val swatch = Button(this@MainActivity).apply {
-                    val sizePx = (36 * resources.displayMetrics.density).toInt()
-                    layoutParams = LinearLayout.LayoutParams(sizePx, sizePx).apply {
-                        setMargins(6, 0, 6, 0)
-                    }
-                    setBackgroundColor(Color.parseColor(hex))
-                    setOnClickListener { onSelect(hex) }
-                }
-                addView(swatch)
-            }
+object AppNameResolver {
+    fun resolve(context: Context, packageName: String?): String {
+        if (packageName.isNullOrBlank()) return "Lecteur multimédia"
+        return try {
+            val pm = context.packageManager
+            val appInfo = pm.getApplicationInfo(packageName, 0)
+            pm.getApplicationLabel(appInfo).toString()
+        } catch (e: PackageManager.NameNotFoundException) {
+            packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+        } catch (e: Exception) {
+            packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
         }
     }
 }
@@ -298,6 +56,7 @@ class MusicListenerService : NotificationListenerService() {
         override fun onPlaybackStateChanged(state: PlaybackState?) {
             saveAndRefresh()
         }
+
         override fun onMetadataChanged(metadata: MediaMetadata?) {
             saveAndRefresh()
         }
@@ -334,11 +93,16 @@ class MusicListenerService : NotificationListenerService() {
             val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
             val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
             val isPlaying = controller.playbackState?.state == PlaybackState.STATE_PLAYING
+            val pkg = controller.packageName
+            val appLabel = AppNameResolver.resolve(this, pkg)
 
             prefs.edit().apply {
                 if (!title.isNullOrBlank()) putString("last_title", title)
                 if (!artist.isNullOrBlank()) putString("last_artist", artist)
-                putString("last_package", controller.packageName)
+                if (!pkg.isNullOrBlank()) {
+                    putString("last_package", pkg)
+                    putString("last_app_name", appLabel)
+                }
                 putBoolean("is_playing", isPlaying)
                 apply()
             }
@@ -376,45 +140,47 @@ class MusicWidgetProvider : AppWidgetProvider() {
             val prefs = context.getSharedPreferences("MusicWidgetPrefs", Context.MODE_PRIVATE)
             val title = prefs.getString("last_title", "Aucune lecture") ?: "Aucune lecture"
             val artist = prefs.getString("last_artist", "Appuyez pour lancer") ?: "Appuyez pour lancer"
+            val savedPkg = prefs.getString("last_package", null)
+            val appName = prefs.getString("last_app_name", null)
+                ?: AppNameResolver.resolve(context, savedPkg)
             val isPlaying = prefs.getBoolean("is_playing", false)
 
             val showPrev = prefs.getBoolean("show_prev", true)
             val showNext = prefs.getBoolean("show_next", true)
-            val btnSizeDp = prefs.getInt("btn_size", 44)
-            val titleSizeSp = prefs.getInt("title_size", 16).toFloat()
-            val artistSizeSp = (titleSizeSp - 2.5f).coerceAtLeast(10f)
+            val showAppName = prefs.getBoolean("show_app_name", true)
+            val btnSizeDp = prefs.getInt("btn_size_dp", 42)
+            val fontSizeSp = prefs.getInt("font_size_sp", 15).toFloat()
+
+            val btnColor = prefs.getInt("btn_color", Color.WHITE)
+            val titleColor = prefs.getInt("title_color", Color.WHITE)
+            val artistColor = prefs.getInt("artist_color", Color.parseColor("#E0E0E0"))
+            val appColor = prefs.getInt("app_color", Color.parseColor("#B0B0B0"))
+
+            val bgColor = prefs.getInt("bg_color", Color.BLACK)
+            val bgOpacityPct = prefs.getInt("bg_opacity_pct", 0)
+            val bgAlpha = ((bgOpacityPct.coerceIn(0, 100) * 255) / 100)
 
             val density = context.resources.displayMetrics.density
             val btnSizePx = (btnSizeDp * density).toInt()
             val playSizePx = ((btnSizeDp + 4) * density).toInt()
 
-            val btnColor = parseSafeColor(prefs.getString("btn_color", "#FFFFFF"), Color.WHITE)
-            val titleColor = parseSafeColor(prefs.getString("title_color", "#FFFFFF"), Color.WHITE)
-            val artistColor = parseSafeColor(prefs.getString("artist_color", "#E0E0E0"), Color.LTGRAY)
-
-            val bgColor = parseSafeColor(prefs.getString("bg_color", "#000000"), Color.BLACK)
-            val bgAlphaPercent = prefs.getInt("bg_alpha", 0).coerceIn(0, 100)
-            val bgAlpha255 = (bgAlphaPercent * 255) / 100
-
             val views = RemoteViews(context.packageName, R.layout.widget_music).apply {
-                // Gestion du fond coloré et de sa transparence
-                if (bgAlphaPercent == 0) {
-                    setViewVisibility(R.id.widget_bg_view, View.GONE)
-                } else {
-                    setViewVisibility(R.id.widget_bg_view, View.VISIBLE)
-                    setInt(R.id.widget_bg_view, "setColorFilter", bgColor)
-                    setInt(R.id.widget_bg_view, "setImageAlpha", bgAlpha255)
-                }
+                setInt(R.id.iv_background, "setColorFilter", bgColor)
+                setInt(R.id.iv_background, "setImageAlpha", bgAlpha)
 
-                // Textes et tailles nettes
+                setTextViewText(R.id.tv_app_name, appName)
+                setTextColor(R.id.tv_app_name, appColor)
+                setTextViewTextSize(R.id.tv_app_name, TypedValue.COMPLEX_UNIT_SP, (fontSizeSp - 4f).coerceAtLeast(9f))
+                setViewVisibility(R.id.tv_app_name, if (showAppName) View.VISIBLE else View.GONE)
+
                 setTextViewText(R.id.tv_title, title)
-                setTextViewText(R.id.tv_artist, artist)
                 setTextColor(R.id.tv_title, titleColor)
-                setTextColor(R.id.tv_artist, artistColor)
-                setTextViewTextSize(R.id.tv_title, TypedValue.COMPLEX_UNIT_SP, titleSizeSp)
-                setTextViewTextSize(R.id.tv_artist, TypedValue.COMPLEX_UNIT_SP, artistSizeSp)
+                setTextViewTextSize(R.id.tv_title, TypedValue.COMPLEX_UNIT_SP, fontSizeSp)
 
-                // Icônes vectorielles HD sans flou de mise à l'échelle
+                setTextViewText(R.id.tv_artist, artist)
+                setTextColor(R.id.tv_artist, artistColor)
+                setTextViewTextSize(R.id.tv_artist, TypedValue.COMPLEX_UNIT_SP, (fontSizeSp - 2f).coerceAtLeast(10f))
+
                 setImageViewResource(
                     R.id.btn_play_pause,
                     if (isPlaying) R.drawable.ic_pause_hd else R.drawable.ic_play_hd
@@ -427,12 +193,12 @@ class MusicWidgetProvider : AppWidgetProvider() {
                 setViewVisibility(R.id.btn_prev, if (showPrev) View.VISIBLE else View.GONE)
                 setViewVisibility(R.id.btn_next, if (showNext) View.VISIBLE else View.GONE)
 
-                setViewLayoutWidth(R.id.btn_prev, btnSizePx.toFloat(), TypedValue.COMPLEX_UNIT_PX)
-                setViewLayoutHeight(R.id.btn_prev, btnSizePx.toFloat(), TypedValue.COMPLEX_UNIT_PX)
-                setViewLayoutWidth(R.id.btn_play_pause, playSizePx.toFloat(), TypedValue.COMPLEX_UNIT_PX)
-                setViewLayoutHeight(R.id.btn_play_pause, playSizePx.toFloat(), TypedValue.COMPLEX_UNIT_PX)
-                setViewLayoutWidth(R.id.btn_next, btnSizePx.toFloat(), TypedValue.COMPLEX_UNIT_PX)
-                setViewLayoutHeight(R.id.btn_next, btnSizePx.toFloat(), TypedValue.COMPLEX_UNIT_PX)
+                setInt(R.id.btn_prev, "setMinimumWidth", btnSizePx)
+                setInt(R.id.btn_prev, "setMinimumHeight", btnSizePx)
+                setInt(R.id.btn_play_pause, "setMinimumWidth", playSizePx)
+                setInt(R.id.btn_play_pause, "setMinimumHeight", playSizePx)
+                setInt(R.id.btn_next, "setMinimumWidth", btnSizePx)
+                setInt(R.id.btn_next, "setMinimumHeight", btnSizePx)
 
                 setOnClickPendingIntent(R.id.btn_prev, getPendingIntent(context, ACTION_PREV, 1))
                 setOnClickPendingIntent(R.id.btn_play_pause, getPendingIntent(context, ACTION_PLAY_PAUSE, 2))
@@ -441,14 +207,6 @@ class MusicWidgetProvider : AppWidgetProvider() {
             }
 
             manager.updateAppWidget(widgetId, views)
-        }
-
-        private fun parseSafeColor(hex: String?, fallback: Int): Int {
-            return try {
-                Color.parseColor(hex)
-            } catch (e: Exception) {
-                fallback
-            }
         }
 
         private fun getPendingIntent(context: Context, action: String, reqCode: Int): PendingIntent {
@@ -522,5 +280,215 @@ class MusicWidgetProvider : AppWidgetProvider() {
         } catch (e: SecurityException) {
             e.printStackTrace()
         }
+    }
+}
+
+class MainActivity : AppCompatActivity() {
+
+    private val colorPalette = listOf(
+        "Blanc" to Color.WHITE,
+        "Noir" to Color.BLACK,
+        "Gris clair" to Color.parseColor("#CCCCCC"),
+        "Cyan" to Color.parseColor("#00E5FF"),
+        "Vert" to Color.parseColor("#1DB954"),
+        "Rouge" to Color.parseColor("#FF5252"),
+        "Jaune" to Color.parseColor("#FFD740"),
+        "Violet" to Color.parseColor("#B388FF")
+    )
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val prefs = getSharedPreferences("MusicWidgetPrefs", Context.MODE_PRIVATE)
+
+        val scroll = ScrollView(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(44, 44, 44, 60)
+        }
+
+        val permTitle = TextView(this).apply {
+            text = "1. Autorisation système"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 0, 0, 8)
+        }
+
+        val permHint = TextView(this).apply {
+            text = "Activez l'accès aux notifications pour détecter la musique et le nom du lecteur (Spotify, VLC, YouTube, Samsung Music, Pulsar...)."
+            textSize = 13.5f
+            setPadding(0, 0, 0, 12)
+        }
+
+        val btnPerm = Button(this).apply {
+            text = "Ouvrir les réglages d'accès aux notifications"
+            setOnClickListener {
+                startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+            }
+        }
+
+        val displayTitle = TextView(this).apply {
+            text = "2. Affichage et Boutons"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 36, 0, 12)
+        }
+
+        val cbAppName = CheckBox(this).apply {
+            text = "Afficher le nom de l'application multimédia"
+            isChecked = prefs.getBoolean("show_app_name", true)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("show_app_name", checked).apply()
+                MusicWidgetProvider.updateAllWidgets(this@MainActivity)
+            }
+        }
+
+        val cbPrev = CheckBox(this).apply {
+            text = "Afficher le bouton Précédent"
+            isChecked = prefs.getBoolean("show_prev", true)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("show_prev", checked).apply()
+                MusicWidgetProvider.updateAllWidgets(this@MainActivity)
+            }
+        }
+
+        val cbNext = CheckBox(this).apply {
+            text = "Afficher le bouton Suivant"
+            isChecked = prefs.getBoolean("show_next", true)
+            setOnCheckedChangeListener { _, checked ->
+                prefs.edit().putBoolean("show_next", checked).apply()
+                MusicWidgetProvider.updateAllWidgets(this@MainActivity)
+            }
+        }
+
+        val currentBtnSize = prefs.getInt("btn_size_dp", 42)
+        val labelBtnSize = TextView(this).apply {
+            text = "Taille des boutons : ${currentBtnSize}dp"
+            setPadding(0, 16, 0, 4)
+        }
+        val seekBtnSize = SeekBar(this).apply {
+            max = 40
+            progress = (currentBtnSize - 28).coerceIn(0, 40)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val value = progress + 28
+                    labelBtnSize.text = "Taille des boutons : ${value}dp"
+                    prefs.edit().putInt("btn_size_dp", value).apply()
+                    MusicWidgetProvider.updateAllWidgets(this@MainActivity)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+
+        val currentFontSize = prefs.getInt("font_size_sp", 15)
+        val labelFontSize = TextView(this).apply {
+            text = "Taille de la police : ${currentFontSize}sp"
+            setPadding(0, 16, 0, 4)
+        }
+        val seekFontSize = SeekBar(this).apply {
+            max = 12
+            progress = (currentFontSize - 11).coerceIn(0, 12)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    val value = progress + 11
+                    labelFontSize.text = "Taille de la police : ${value}sp"
+                    prefs.edit().putInt("font_size_sp", value).apply()
+                    MusicWidgetProvider.updateAllWidgets(this@MainActivity)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+
+        val bgTitle = TextView(this).apply {
+            text = "3. Fond et Transparence"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 36, 0, 12)
+        }
+
+        val currentOpacity = prefs.getInt("bg_opacity_pct", 0)
+        val labelOpacity = TextView(this).apply {
+            text = "Opacité du fond : ${currentOpacity}% (0% = transparent)"
+            setPadding(0, 8, 0, 4)
+        }
+        val seekOpacity = SeekBar(this).apply {
+            max = 100
+            progress = currentOpacity.coerceIn(0, 100)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
+                    labelOpacity.text = "Opacité du fond : ${progress}% (0% = transparent)"
+                    prefs.edit().putInt("bg_opacity_pct", progress).apply()
+                    MusicWidgetProvider.updateAllWidgets(this@MainActivity)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+
+        val colorsTitle = TextView(this).apply {
+            text = "4. Couleurs des éléments"
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 36, 0, 8)
+        }
+
+        root.addView(permTitle)
+        root.addView(permHint)
+        root.addView(btnPerm)
+        root.addView(displayTitle)
+        root.addView(cbAppName)
+        root.addView(cbPrev)
+        root.addView(cbNext)
+        root.addView(labelBtnSize)
+        root.addView(seekBtnSize)
+        root.addView(labelFontSize)
+        root.addView(seekFontSize)
+        root.addView(bgTitle)
+        root.addView(labelOpacity)
+        root.addView(seekOpacity)
+        root.addView(createColorPickerRow("Couleur du fond :", "bg_color", prefs))
+        root.addView(colorsTitle)
+        root.addView(createColorPickerRow("Couleur des boutons :", "btn_color", prefs))
+        root.addView(createColorPickerRow("Couleur du nom de l'appli :", "app_color", prefs))
+        root.addView(createColorPickerRow("Couleur du titre :", "title_color", prefs))
+        root.addView(createColorPickerRow("Couleur de l'artiste :", "artist_color", prefs))
+
+        scroll.addView(root)
+        setContentView(scroll)
+    }
+
+    private fun createColorPickerRow(label: String, prefKey: String, prefs: android.content.SharedPreferences): LinearLayout {
+        val section = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 12, 0, 8)
+        }
+        val tv = TextView(this).apply {
+            text = label
+            setPadding(0, 0, 0, 6)
+        }
+        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+
+        colorPalette.forEachIndexed { index, (name, colorVal) ->
+            val btn = Button(this).apply {
+                text = name
+                textSize = 11f
+                setPadding(8, 4, 8, 4)
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginEnd = 6
+                }
+                setOnClickListener {
+                    prefs.edit().putInt(prefKey, colorVal).apply()
+                    MusicWidgetProvider.updateAllWidgets(this@MainActivity)
+                }
+            }
+            if (index < 4) row1.addView(btn) else row2.addView(btn)
+        }
+
+        section.addView(tv)
+        section.addView(row1)
+        section.addView(row2)
+        return section
     }
 }
