@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.widgetmusique"
         minSdk = 26
         targetSdk = 34
-        versionCode = 5
-        versionName = "1.5"
+        versionCode = 52
+        versionName = "1.5.2"
     }
 
     lint {

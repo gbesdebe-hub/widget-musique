@@ -281,7 +281,7 @@ class MusicWidgetProvider : AppWidgetProvider() {
             val artistColor = prefs.getInt("color_artist", Color.parseColor("#E0E0E0"))
 
             val bgBaseColor = prefs.getInt("color_bg", Color.BLACK)
-            val bgAlphaPct = prefs.getInt("bg_alpha", 0)
+            val bgAlphaPct = prefs.getInt("bg_alpha", 0).coerceIn(0, 100)
             val alphaInt = (bgAlphaPct * 255) / 100
             val finalBgColor = Color.argb(
                 alphaInt,
@@ -294,8 +294,7 @@ class MusicWidgetProvider : AppWidgetProvider() {
             val fontSizeSp = prefs.getInt("font_size", 15).toFloat()
 
             val views = RemoteViews(context.packageName, R.layout.widget_music).apply {
-                setInt(R.id.widget_bg, "setColorFilter", finalBgColor)
-                setInt(R.id.widget_bg, "setImageAlpha", alphaInt)
+                setInt(R.id.widget_root, "setBackgroundColor", finalBgColor)
 
                 setViewVisibility(R.id.tv_app_name, if (showAppName) View.VISIBLE else View.GONE)
                 setTextViewText(R.id.tv_app_name, appName)
