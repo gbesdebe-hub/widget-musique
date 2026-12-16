@@ -6,6 +6,7 @@ import android.appwidget.AppWidgetProvider
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
@@ -29,6 +30,7 @@ import android.widget.RemoteViews
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
 
 object SessionTracker {
     private val callbacks = mutableMapOf<MediaSession.Token, MediaController.Callback>()
@@ -45,10 +47,14 @@ object SessionTracker {
 
         val removedTokens = controllers.keys.filter { it !in currentTokens }
         for (token in removedTokens) {
-            callbacks.remove(token)?.let { cb ->
-                try { controllers[token]?.unregisterCallback(cb) } catch (_: Exception) {}
+            val cb = callbacks.remove(token)
+            val ctrl = controllers.remove(token)
+            if (cb != null && ctrl != null) {
+                try {
+                    ctrl.unregisterCallback(cb)
+                } catch (_: Exception) {
+                }
             }
-            controllers.remove(token)
             if (lastFocusedToken == token) {
                 lastFocusedToken = null
             }
@@ -76,14 +82,17 @@ object SessionTracker {
                     override fun onSessionDestroyed() {
                         callbacks.remove(token)
                         controllers.remove(token)
-                        if (lastFocusedToken == token) lastFocusedToken = null
+                        if (lastFocusedToken == token) {
+                            lastFocusedToken = null
+                        }
                         evaluateAndSave(context)
                     }
                 }
                 callbacks[token] = cb
                 try {
                     controller.registerCallback(cb)
-                } catch (_: Exception) {}
+                } catch (_: Exception) {
+                }
             }
         }
 
@@ -106,7 +115,8 @@ object SessionTracker {
                 if (active.isNotEmpty()) {
                     syncSessions(context, active)
                 }
-            } catch (_: Exception) {}
+            } catch (_: Exception) {
+            }
         }
 
         val list = controllers.values.toList()
@@ -173,14 +183,19 @@ object SessionTracker {
             val appInfo = pm.getApplicationInfo(packageName, 0)
             pm.getApplicationLabel(appInfo).toString()
         } catch (_: PackageManager.NameNotFoundException) {
-            packageName.substringAfterLast(".").replaceFirstChar { it.uppercase() }
+            val part = packageName.substringAfterLast(".")
+            if (part.isNotEmpty()) part.substring(0, 1).uppercase() + part.substring(1) else packageName
         }
     }
 
     fun clearAll() {
         for ((token, controller) in controllers) {
-            callbacks[token]?.let {
-                try { controller.unregisterCallback(it) } catch (_: Exception) {}
+            val cb = callbacks[token]
+            if (cb != null) {
+                try {
+                    controller.unregisterCallback(cb)
+                } catch (_: Exception) {
+                }
             }
         }
         callbacks.clear()
@@ -210,12 +225,10 @@ class MusicListenerService : NotificationListenerService() {
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
-        super.onNotificationPosted(sbn)
         refreshFromSystem()
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
-        super.onNotificationRemoved(sbn)
         refreshFromSystem()
     }
 
@@ -224,7 +237,8 @@ class MusicListenerService : NotificationListenerService() {
             val mgr = mediaSessionManager ?: (getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager)
             val component = ComponentName(this, MusicListenerService::class.java)
             SessionTracker.syncSessions(this, mgr.getActiveSessions(component))
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+        }
     }
 
     override fun onDestroy() {
@@ -543,7 +557,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun makeColorPicker(label: String, prefKey: String, prefs: android.content.SharedPreferences): LinearLayout {
+    private fun makeColorPicker(label: String, prefKey: String, prefs: SharedPreferences): LinearLayout {
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(0, 16, 0, 8)
