@@ -11,11 +11,13 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.media.MediaMetadata
 import android.media.session.MediaController
+import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Bundle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
 import android.util.TypedValue
 import android.view.KeyEvent
 import android.view.View
@@ -26,40 +28,172 @@ import android.widget.RemoteViews
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import androidx.appcompat.app.AppCompatActivity
 
-object AppNameResolver {
-    fun resolve(context: Context, packageName: String?): String {
-        if (packageName.isNullOrBlank()) return "Lecteur multimédia"
+object SessionTracker {
+    private val callbacks = mutableMapOf<MediaSession.Token, MediaController.Callback>()
+    private val controllers = mutableMapOf<MediaSession.Token, MediaController>()
+    private var lastFocusedToken: MediaSession.Token? = null
+
+    private fun isPlayingState(state: Int?): Boolean {
+        return state == PlaybackState.STATE_PLAYING || state == PlaybackState.STATE_BUFFERING
+    }
+
+    fun syncSessions(context: Context, list: List<MediaController>?) {
+        val currentList = list ?: emptyList()
+        val currentTokens = currentList.map { it.sessionToken }.toSet()
+
+        val removedTokens = controllers.keys.filter { it !in currentTokens }
+        for (token in removedTokens) {
+            callbacks.remove(token)?.let { cb ->
+                try { controllers[token]?.unregisterCallback(cb) } catch (_: Exception) {}
+            }
+            controllers.remove(token)
+            if (lastFocusedToken == token) {
+                lastFocusedToken = null
+            }
+        }
+
+        for (controller in currentList) {
+            val token = controller.sessionToken
+            if (!controllers.containsKey(token)) {
+                controllers[token] = controller
+                val cb = object : MediaController.Callback() {
+                    override fun onPlaybackStateChanged(state: PlaybackState?) {
+                        if (isPlayingState(state?.state)) {
+                            lastFocusedToken = token
+                        }
+                        evaluateAndSave(context)
+                    }
+
+                    override fun onMetadataChanged(metadata: MediaMetadata?) {
+                        if (isPlayingState(controller.playbackState?.state) || lastFocusedToken == null) {
+                            lastFocusedToken = token
+                        }
+                        evaluateAndSave(context)
+                    }
+
+                    override fun onSessionDestroyed() {
+                        callbacks.remove(token)
+                        controllers.remove(token)
+                        if (lastFocusedToken == token) lastFocusedToken = null
+                        evaluateAndSave(context)
+                    }
+                }
+                callbacks[token] = cb
+                try {
+                    controller.registerCallback(cb)
+                } catch (_: Exception) {}
+            }
+        }
+
+        val playingNow = currentList.firstOrNull { isPlayingState(it.playbackState?.state) }
+        if (playingNow != null) {
+            lastFocusedToken = playingNow.sessionToken
+        } else if (lastFocusedToken == null && currentList.isNotEmpty()) {
+            lastFocusedToken = currentList.first().sessionToken
+        }
+
+        evaluateAndSave(context)
+    }
+
+    fun getBestController(context: Context): MediaController? {
+        if (controllers.isEmpty()) {
+            try {
+                val mgr = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+                val comp = ComponentName(context, MusicListenerService::class.java)
+                val active = mgr.getActiveSessions(comp)
+                if (active.isNotEmpty()) {
+                    syncSessions(context, active)
+                }
+            } catch (_: Exception) {}
+        }
+
+        val list = controllers.values.toList()
+        if (list.isEmpty()) return null
+
+        val playing = list.firstOrNull { isPlayingState(it.playbackState?.state) }
+        if (playing != null) {
+            lastFocusedToken = playing.sessionToken
+            return playing
+        }
+
+        val focused = lastFocusedToken?.let { controllers[it] }
+        if (focused != null) return focused
+
+        return list.firstOrNull()
+    }
+
+    fun evaluateAndSave(context: Context) {
+        val prefs = context.getSharedPreferences("MusicWidgetPrefs", Context.MODE_PRIVATE)
+        val best = getBestController(context)
+
+        if (best != null) {
+            val meta = best.metadata
+            val title = meta?.getString(MediaMetadata.METADATA_KEY_TITLE)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
+            val artist = meta?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
+                ?: meta?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
+            val pkg = best.packageName
+            val appName = resolveAppName(context, pkg)
+            val isPlaying = isPlayingState(best.playbackState?.state)
+
+            val prevPkg = prefs.getString("last_package", "")
+            val pkgChanged = prevPkg != pkg
+
+            prefs.edit().apply {
+                putString("last_package", pkg)
+                putString("last_app_name", appName)
+                putBoolean("is_playing", isPlaying)
+
+                if (!title.isNullOrBlank()) {
+                    putString("last_title", title)
+                } else if (pkgChanged) {
+                    putString("last_title", appName)
+                }
+
+                if (!artist.isNullOrBlank()) {
+                    putString("last_artist", artist)
+                } else if (pkgChanged) {
+                    putString("last_artist", if (isPlaying) "Lecture en cours" else "En pause")
+                }
+                apply()
+            }
+        } else {
+            prefs.edit().putBoolean("is_playing", false).apply()
+        }
+
+        MusicWidgetProvider.updateAllWidgets(context)
+    }
+
+    fun resolveAppName(context: Context, packageName: String): String {
         return try {
             val pm = context.packageManager
             val appInfo = pm.getApplicationInfo(packageName, 0)
             pm.getApplicationLabel(appInfo).toString()
-        } catch (e: PackageManager.NameNotFoundException) {
-            packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
-        } catch (e: Exception) {
-            packageName.substringAfterLast('.').replaceFirstChar { it.uppercase() }
+        } catch (_: PackageManager.NameNotFoundException) {
+            packageName.substringAfterLast(".").replaceFirstChar { it.uppercase() }
         }
+    }
+
+    fun clearAll() {
+        for ((token, controller) in controllers) {
+            callbacks[token]?.let {
+                try { controller.unregisterCallback(it) } catch (_: Exception) {}
+            }
+        }
+        callbacks.clear()
+        controllers.clear()
+        lastFocusedToken = null
     }
 }
 
 class MusicListenerService : NotificationListenerService() {
 
     private var mediaSessionManager: MediaSessionManager? = null
-    private var activeController: MediaController? = null
 
-    private val sessionListener = MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
-        updateActiveController(controllers)
-    }
-
-    private val controllerCallback = object : MediaController.Callback() {
-        override fun onPlaybackStateChanged(state: PlaybackState?) {
-            saveAndRefresh()
-        }
-
-        override fun onMetadataChanged(metadata: MediaMetadata?) {
-            saveAndRefresh()
-        }
+    private val sessionListener = MediaSessionManager.OnActiveSessionsChangedListener { list ->
+        SessionTracker.syncSessions(this, list)
     }
 
     override fun onListenerConnected() {
@@ -68,54 +202,33 @@ class MusicListenerService : NotificationListenerService() {
         val component = ComponentName(this, MusicListenerService::class.java)
         try {
             mediaSessionManager?.addOnActiveSessionsChangedListener(sessionListener, component)
-            updateActiveController(mediaSessionManager?.getActiveSessions(component))
+            SessionTracker.syncSessions(this, mediaSessionManager?.getActiveSessions(component))
         } catch (e: SecurityException) {
             e.printStackTrace()
         }
     }
 
-    private fun updateActiveController(controllers: List<MediaController>?) {
-        activeController?.unregisterCallback(controllerCallback)
-        activeController = controllers?.firstOrNull {
-            it.playbackState?.state == PlaybackState.STATE_PLAYING
-        } ?: controllers?.firstOrNull()
-
-        activeController?.registerCallback(controllerCallback)
-        saveAndRefresh()
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        super.onNotificationPosted(sbn)
+        refreshFromSystem()
     }
 
-    private fun saveAndRefresh() {
-        val prefs = getSharedPreferences("MusicWidgetPrefs", Context.MODE_PRIVATE)
-        val controller = activeController
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        super.onNotificationRemoved(sbn)
+        refreshFromSystem()
+    }
 
-        if (controller != null) {
-            val metadata = controller.metadata
-            val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
-            val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
-            val isPlaying = controller.playbackState?.state == PlaybackState.STATE_PLAYING
-            val pkg = controller.packageName
-            val appLabel = AppNameResolver.resolve(this, pkg)
-
-            prefs.edit().apply {
-                if (!title.isNullOrBlank()) putString("last_title", title)
-                if (!artist.isNullOrBlank()) putString("last_artist", artist)
-                if (!pkg.isNullOrBlank()) {
-                    putString("last_package", pkg)
-                    putString("last_app_name", appLabel)
-                }
-                putBoolean("is_playing", isPlaying)
-                apply()
-            }
-        } else {
-            prefs.edit().putBoolean("is_playing", false).apply()
-        }
-
-        MusicWidgetProvider.updateAllWidgets(this)
+    private fun refreshFromSystem() {
+        try {
+            val mgr = mediaSessionManager ?: (getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager)
+            val component = ComponentName(this, MusicListenerService::class.java)
+            SessionTracker.syncSessions(this, mgr.getActiveSessions(component))
+        } catch (_: Exception) {}
     }
 
     override fun onDestroy() {
-        activeController?.unregisterCallback(controllerCallback)
         mediaSessionManager?.removeOnActiveSessionsChangedListener(sessionListener)
+        SessionTracker.clearAll()
         super.onDestroy()
     }
 }
@@ -138,47 +251,47 @@ class MusicWidgetProvider : AppWidgetProvider() {
 
         private fun updateWidget(context: Context, manager: AppWidgetManager, widgetId: Int) {
             val prefs = context.getSharedPreferences("MusicWidgetPrefs", Context.MODE_PRIVATE)
+            val appName = prefs.getString("last_app_name", "Lecteur") ?: "Lecteur"
             val title = prefs.getString("last_title", "Aucune lecture") ?: "Aucune lecture"
             val artist = prefs.getString("last_artist", "Appuyez pour lancer") ?: "Appuyez pour lancer"
-            val savedPkg = prefs.getString("last_package", null)
-            val appName = prefs.getString("last_app_name", null)
-                ?: AppNameResolver.resolve(context, savedPkg)
             val isPlaying = prefs.getBoolean("is_playing", false)
 
+            val showAppName = prefs.getBoolean("show_app_name", true)
             val showPrev = prefs.getBoolean("show_prev", true)
             val showNext = prefs.getBoolean("show_next", true)
-            val showAppName = prefs.getBoolean("show_app_name", true)
-            val btnSizeDp = prefs.getInt("btn_size_dp", 42)
-            val fontSizeSp = prefs.getInt("font_size_sp", 15).toFloat()
 
-            val btnColor = prefs.getInt("btn_color", Color.WHITE)
-            val titleColor = prefs.getInt("title_color", Color.WHITE)
-            val artistColor = prefs.getInt("artist_color", Color.parseColor("#E0E0E0"))
-            val appColor = prefs.getInt("app_color", Color.parseColor("#B0B0B0"))
+            val appNameColor = prefs.getInt("color_app_name", Color.parseColor("#BBFFFFFF"))
+            val btnColor = prefs.getInt("color_buttons", Color.WHITE)
+            val titleColor = prefs.getInt("color_title", Color.WHITE)
+            val artistColor = prefs.getInt("color_artist", Color.parseColor("#E0E0E0"))
 
-            val bgColor = prefs.getInt("bg_color", Color.BLACK)
-            val bgOpacityPct = prefs.getInt("bg_opacity_pct", 0)
-            val bgAlpha = ((bgOpacityPct.coerceIn(0, 100) * 255) / 100)
+            val bgBaseColor = prefs.getInt("color_bg", Color.BLACK)
+            val bgAlphaPct = prefs.getInt("bg_alpha", 0)
+            val alphaInt = (bgAlphaPct * 255) / 100
+            val finalBgColor = Color.argb(
+                alphaInt,
+                Color.red(bgBaseColor),
+                Color.green(bgBaseColor),
+                Color.blue(bgBaseColor)
+            )
 
-            val density = context.resources.displayMetrics.density
-            val btnSizePx = (btnSizeDp * density).toInt()
-            val playSizePx = ((btnSizeDp + 4) * density).toInt()
+            val btnSizeDp = prefs.getInt("btn_size", 40)
+            val fontSizeSp = prefs.getInt("font_size", 15).toFloat()
 
             val views = RemoteViews(context.packageName, R.layout.widget_music).apply {
-                setInt(R.id.iv_background, "setColorFilter", bgColor)
-                setInt(R.id.iv_background, "setImageAlpha", bgAlpha)
+                setInt(R.id.widget_bg, "setColorFilter", finalBgColor)
+                setInt(R.id.widget_bg, "setImageAlpha", alphaInt)
 
-                setTextViewText(R.id.tv_app_name, appName)
-                setTextColor(R.id.tv_app_name, appColor)
-                setTextViewTextSize(R.id.tv_app_name, TypedValue.COMPLEX_UNIT_SP, (fontSizeSp - 4f).coerceAtLeast(9f))
                 setViewVisibility(R.id.tv_app_name, if (showAppName) View.VISIBLE else View.GONE)
+                setTextViewText(R.id.tv_app_name, appName)
+                setTextColor(R.id.tv_app_name, appNameColor)
+                setTextViewTextSize(R.id.tv_app_name, TypedValue.COMPLEX_UNIT_SP, (fontSizeSp - 4f).coerceAtLeast(9f))
 
                 setTextViewText(R.id.tv_title, title)
-                setTextColor(R.id.tv_title, titleColor)
-                setTextViewTextSize(R.id.tv_title, TypedValue.COMPLEX_UNIT_SP, fontSizeSp)
-
                 setTextViewText(R.id.tv_artist, artist)
+                setTextColor(R.id.tv_title, titleColor)
                 setTextColor(R.id.tv_artist, artistColor)
+                setTextViewTextSize(R.id.tv_title, TypedValue.COMPLEX_UNIT_SP, fontSizeSp)
                 setTextViewTextSize(R.id.tv_artist, TypedValue.COMPLEX_UNIT_SP, (fontSizeSp - 2f).coerceAtLeast(10f))
 
                 setImageViewResource(
@@ -193,12 +306,15 @@ class MusicWidgetProvider : AppWidgetProvider() {
                 setViewVisibility(R.id.btn_prev, if (showPrev) View.VISIBLE else View.GONE)
                 setViewVisibility(R.id.btn_next, if (showNext) View.VISIBLE else View.GONE)
 
-                setInt(R.id.btn_prev, "setMinimumWidth", btnSizePx)
-                setInt(R.id.btn_prev, "setMinimumHeight", btnSizePx)
-                setInt(R.id.btn_play_pause, "setMinimumWidth", playSizePx)
-                setInt(R.id.btn_play_pause, "setMinimumHeight", playSizePx)
-                setInt(R.id.btn_next, "setMinimumWidth", btnSizePx)
-                setInt(R.id.btn_next, "setMinimumHeight", btnSizePx)
+                setViewLayoutWidth(R.id.btn_prev, btnSizeDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+                setViewLayoutHeight(R.id.btn_prev, btnSizeDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+
+                val mainBtnSize = (btnSizeDp + 6).toFloat()
+                setViewLayoutWidth(R.id.btn_play_pause, mainBtnSize, TypedValue.COMPLEX_UNIT_DIP)
+                setViewLayoutHeight(R.id.btn_play_pause, mainBtnSize, TypedValue.COMPLEX_UNIT_DIP)
+
+                setViewLayoutWidth(R.id.btn_next, btnSizeDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+                setViewLayoutHeight(R.id.btn_next, btnSizeDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
 
                 setOnClickPendingIntent(R.id.btn_prev, getPendingIntent(context, ACTION_PREV, 1))
                 setOnClickPendingIntent(R.id.btn_play_pause, getPendingIntent(context, ACTION_PLAY_PAUSE, 2))
@@ -243,56 +359,51 @@ class MusicWidgetProvider : AppWidgetProvider() {
             return
         }
 
-        val sessionManager = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
-        val component = ComponentName(context, MusicListenerService::class.java)
+        val controller = SessionTracker.getBestController(context)
+        if (controller != null) {
+            val isCurrentlyPlaying = controller.playbackState?.state == PlaybackState.STATE_PLAYING ||
+                controller.playbackState?.state == PlaybackState.STATE_BUFFERING
 
-        try {
-            val controllers = sessionManager.getActiveSessions(component)
-            val controller = controllers.firstOrNull {
-                it.playbackState?.state == PlaybackState.STATE_PLAYING
-            } ?: controllers.firstOrNull()
-
-            if (controller != null) {
-                when (action) {
-                    ACTION_PREV -> controller.transportControls.skipToPrevious()
-                    ACTION_NEXT -> controller.transportControls.skipToNext()
-                    ACTION_PLAY_PAUSE -> {
-                        if (controller.playbackState?.state == PlaybackState.STATE_PLAYING) {
-                            controller.transportControls.pause()
-                        } else {
-                            controller.transportControls.play()
-                        }
+            when (action) {
+                ACTION_PREV -> controller.transportControls.skipToPrevious()
+                ACTION_NEXT -> controller.transportControls.skipToNext()
+                ACTION_PLAY_PAUSE -> {
+                    if (isCurrentlyPlaying) {
+                        controller.transportControls.pause()
+                        prefs.edit().putBoolean("is_playing", false).apply()
+                    } else {
+                        controller.transportControls.play()
+                        prefs.edit().putBoolean("is_playing", true).apply()
                     }
+                    updateAllWidgets(context)
                 }
-            } else if (action == ACTION_PLAY_PAUSE) {
-                val pkg = prefs.getString("last_package", null)
-                val keyDown = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
-                    setPackage(pkg)
-                    putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
-                }
-                val keyUp = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
-                    setPackage(pkg)
-                    putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
-                }
-                context.sendBroadcast(keyDown)
-                context.sendBroadcast(keyUp)
             }
-        } catch (e: SecurityException) {
-            e.printStackTrace()
+        } else if (action == ACTION_PLAY_PAUSE) {
+            val pkg = prefs.getString("last_package", null)
+            val keyDown = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+                setPackage(pkg)
+                putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
+            }
+            val keyUp = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+                setPackage(pkg)
+                putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
+            }
+            context.sendBroadcast(keyDown)
+            context.sendBroadcast(keyUp)
         }
     }
 }
 
 class MainActivity : AppCompatActivity() {
 
-    private val colorPalette = listOf(
+    private val palette = listOf(
         "Blanc" to Color.WHITE,
         "Noir" to Color.BLACK,
-        "Gris clair" to Color.parseColor("#CCCCCC"),
+        "Gris" to Color.parseColor("#888888"),
         "Cyan" to Color.parseColor("#00E5FF"),
-        "Vert" to Color.parseColor("#1DB954"),
-        "Rouge" to Color.parseColor("#FF5252"),
+        "Vert" to Color.parseColor("#69F0AE"),
         "Jaune" to Color.parseColor("#FFD740"),
+        "Rose" to Color.parseColor("#FF4081"),
         "Violet" to Color.parseColor("#B388FF")
     )
 
@@ -303,44 +414,28 @@ class MainActivity : AppCompatActivity() {
         val scroll = ScrollView(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(44, 44, 44, 60)
-        }
-
-        val permTitle = TextView(this).apply {
-            text = "1. Autorisation système"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 0, 0, 8)
-        }
-
-        val permHint = TextView(this).apply {
-            text = "Activez l'accès aux notifications pour détecter la musique et le nom du lecteur (Spotify, VLC, YouTube, Samsung Music, Pulsar...)."
-            textSize = 13.5f
-            setPadding(0, 0, 0, 12)
+            setPadding(48, 48, 48, 60)
         }
 
         val btnPerm = Button(this).apply {
-            text = "Ouvrir les réglages d'accès aux notifications"
+            text = "1. Activer l'accès aux notifications"
             setOnClickListener {
                 startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
             }
         }
+        root.addView(btnPerm)
 
-        val displayTitle = TextView(this).apply {
-            text = "2. Affichage et Boutons"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 36, 0, 12)
-        }
+        root.addView(makeSectionTitle("Affichage & Boutons"))
 
         val cbAppName = CheckBox(this).apply {
-            text = "Afficher le nom de l'application multimédia"
+            text = "Afficher le nom de l'application (VLC, YouTube...)"
             isChecked = prefs.getBoolean("show_app_name", true)
             setOnCheckedChangeListener { _, checked ->
                 prefs.edit().putBoolean("show_app_name", checked).apply()
                 MusicWidgetProvider.updateAllWidgets(this@MainActivity)
             }
         }
+        root.addView(cbAppName)
 
         val cbPrev = CheckBox(this).apply {
             text = "Afficher le bouton Précédent"
@@ -350,6 +445,7 @@ class MainActivity : AppCompatActivity() {
                 MusicWidgetProvider.updateAllWidgets(this@MainActivity)
             }
         }
+        root.addView(cbPrev)
 
         val cbNext = CheckBox(this).apply {
             text = "Afficher le bouton Suivant"
@@ -359,124 +455,114 @@ class MainActivity : AppCompatActivity() {
                 MusicWidgetProvider.updateAllWidgets(this@MainActivity)
             }
         }
-
-        val currentBtnSize = prefs.getInt("btn_size_dp", 42)
-        val labelBtnSize = TextView(this).apply {
-            text = "Taille des boutons : ${currentBtnSize}dp"
-            setPadding(0, 16, 0, 4)
-        }
-        val seekBtnSize = SeekBar(this).apply {
-            max = 40
-            progress = (currentBtnSize - 28).coerceIn(0, 40)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val value = progress + 28
-                    labelBtnSize.text = "Taille des boutons : ${value}dp"
-                    prefs.edit().putInt("btn_size_dp", value).apply()
-                    MusicWidgetProvider.updateAllWidgets(this@MainActivity)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-
-        val currentFontSize = prefs.getInt("font_size_sp", 15)
-        val labelFontSize = TextView(this).apply {
-            text = "Taille de la police : ${currentFontSize}sp"
-            setPadding(0, 16, 0, 4)
-        }
-        val seekFontSize = SeekBar(this).apply {
-            max = 12
-            progress = (currentFontSize - 11).coerceIn(0, 12)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    val value = progress + 11
-                    labelFontSize.text = "Taille de la police : ${value}sp"
-                    prefs.edit().putInt("font_size_sp", value).apply()
-                    MusicWidgetProvider.updateAllWidgets(this@MainActivity)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-
-        val bgTitle = TextView(this).apply {
-            text = "3. Fond et Transparence"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 36, 0, 12)
-        }
-
-        val currentOpacity = prefs.getInt("bg_opacity_pct", 0)
-        val labelOpacity = TextView(this).apply {
-            text = "Opacité du fond : ${currentOpacity}% (0% = transparent)"
-            setPadding(0, 8, 0, 4)
-        }
-        val seekOpacity = SeekBar(this).apply {
-            max = 100
-            progress = currentOpacity.coerceIn(0, 100)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                    labelOpacity.text = "Opacité du fond : ${progress}% (0% = transparent)"
-                    prefs.edit().putInt("bg_opacity_pct", progress).apply()
-                    MusicWidgetProvider.updateAllWidgets(this@MainActivity)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-
-        val colorsTitle = TextView(this).apply {
-            text = "4. Couleurs des éléments"
-            textSize = 18f
-            setTypeface(null, Typeface.BOLD)
-            setPadding(0, 36, 0, 8)
-        }
-
-        root.addView(permTitle)
-        root.addView(permHint)
-        root.addView(btnPerm)
-        root.addView(displayTitle)
-        root.addView(cbAppName)
-        root.addView(cbPrev)
         root.addView(cbNext)
-        root.addView(labelBtnSize)
-        root.addView(seekBtnSize)
-        root.addView(labelFontSize)
-        root.addView(seekFontSize)
-        root.addView(bgTitle)
-        root.addView(labelOpacity)
-        root.addView(seekOpacity)
-        root.addView(createColorPickerRow("Couleur du fond :", "bg_color", prefs))
-        root.addView(colorsTitle)
-        root.addView(createColorPickerRow("Couleur des boutons :", "btn_color", prefs))
-        root.addView(createColorPickerRow("Couleur du nom de l'appli :", "app_color", prefs))
-        root.addView(createColorPickerRow("Couleur du titre :", "title_color", prefs))
-        root.addView(createColorPickerRow("Couleur de l'artiste :", "artist_color", prefs))
+
+        val sizeLabel = TextView(this).apply {
+            text = "Taille des boutons : ${prefs.getInt("btn_size", 40)} dp"
+            setPadding(0, 20, 0, 8)
+        }
+        val seekSize = SeekBar(this).apply {
+            max = 40
+            progress = prefs.getInt("btn_size", 40) - 28
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    val dp = p + 28
+                    sizeLabel.text = "Taille des boutons : $dp dp"
+                    prefs.edit().putInt("btn_size", dp).apply()
+                    MusicWidgetProvider.updateAllWidgets(this@MainActivity)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        root.addView(sizeLabel)
+        root.addView(seekSize)
+
+        val fontLabel = TextView(this).apply {
+            text = "Taille de la police : ${prefs.getInt("font_size", 15)} sp"
+            setPadding(0, 20, 0, 8)
+        }
+        val seekFont = SeekBar(this).apply {
+            max = 12
+            progress = prefs.getInt("font_size", 15) - 11
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    val sp = p + 11
+                    fontLabel.text = "Taille de la police : $sp sp"
+                    prefs.edit().putInt("font_size", sp).apply()
+                    MusicWidgetProvider.updateAllWidgets(this@MainActivity)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        root.addView(fontLabel)
+        root.addView(seekFont)
+
+        root.addView(makeSectionTitle("Fond et transparence"))
+
+        val alphaLabel = TextView(this).apply {
+            text = "Opacité du fond : ${prefs.getInt("bg_alpha", 0)}% (0% = invisible)"
+            setPadding(0, 12, 0, 8)
+        }
+        val seekAlpha = SeekBar(this).apply {
+            max = 100
+            progress = prefs.getInt("bg_alpha", 0)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    alphaLabel.text = "Opacité du fond : $p% (0% = invisible)"
+                    prefs.edit().putInt("bg_alpha", p).apply()
+                    MusicWidgetProvider.updateAllWidgets(this@MainActivity)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        root.addView(alphaLabel)
+        root.addView(seekAlpha)
+
+        root.addView(makeColorPicker("Couleur du fond", "color_bg", prefs))
+        root.addView(makeColorPicker("Couleur des boutons", "color_buttons", prefs))
+        root.addView(makeColorPicker("Couleur du nom de l'application", "color_app_name", prefs))
+        root.addView(makeColorPicker("Couleur du titre", "color_title", prefs))
+        root.addView(makeColorPicker("Couleur de l'artiste", "color_artist", prefs))
 
         scroll.addView(root)
         setContentView(scroll)
     }
 
-    private fun createColorPickerRow(label: String, prefKey: String, prefs: android.content.SharedPreferences): LinearLayout {
-        val section = LinearLayout(this).apply {
+    private fun makeSectionTitle(title: String): TextView {
+        return TextView(this).apply {
+            text = title
+            textSize = 18f
+            setTypeface(null, Typeface.BOLD)
+            setPadding(0, 40, 0, 12)
+        }
+    }
+
+    private fun makeColorPicker(label: String, prefKey: String, prefs: android.content.SharedPreferences): LinearLayout {
+        val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(0, 12, 0, 8)
+            setPadding(0, 16, 0, 8)
         }
         val tv = TextView(this).apply {
             text = label
-            setPadding(0, 0, 0, 6)
+            textSize = 14f
+            setPadding(0, 0, 0, 8)
         }
+        container.addView(tv)
+
         val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
 
-        colorPalette.forEachIndexed { index, (name, colorVal) ->
+        palette.forEachIndexed { index, (name, colorVal) ->
             val btn = Button(this).apply {
                 text = name
                 textSize = 11f
-                setPadding(8, 4, 8, 4)
-                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginEnd = 6
+                setBackgroundColor(colorVal)
+                setTextColor(if (colorVal == Color.BLACK || colorVal == Color.parseColor("#888888")) Color.WHITE else Color.BLACK)
+                layoutParams = LinearLayout.LayoutParams(0, 100, 1f).apply {
+                    setMargins(4, 4, 4, 4)
                 }
                 setOnClickListener {
                     prefs.edit().putInt(prefKey, colorVal).apply()
@@ -486,9 +572,8 @@ class MainActivity : AppCompatActivity() {
             if (index < 4) row1.addView(btn) else row2.addView(btn)
         }
 
-        section.addView(tv)
-        section.addView(row1)
-        section.addView(row2)
-        return section
+        container.addView(row1)
+        container.addView(row2)
+        return container
     }
 }
