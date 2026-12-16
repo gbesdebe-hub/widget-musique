@@ -73,7 +73,7 @@ object SessionTracker {
                     }
 
                     override fun onMetadataChanged(metadata: MediaMetadata?) {
-                        if (isPlayingState(controller.playbackState?.state) || lastFocusedToken == null) {
+                        if (isPlayingState(controller.playbackState?.state)) {
                             lastFocusedToken = token
                         }
                         evaluateAndSave(context)
@@ -99,8 +99,6 @@ object SessionTracker {
         val playingNow = currentList.firstOrNull { isPlayingState(it.playbackState?.state) }
         if (playingNow != null) {
             lastFocusedToken = playingNow.sessionToken
-        } else if (lastFocusedToken == null && currentList.isNotEmpty()) {
-            lastFocusedToken = currentList.first().sessionToken
         }
 
         evaluateAndSave(context)
@@ -131,7 +129,7 @@ object SessionTracker {
         val focused = lastFocusedToken?.let { controllers[it] }
         if (focused != null) return focused
 
-        return list.firstOrNull()
+        return null
     }
 
     fun evaluateAndSave(context: Context) {
