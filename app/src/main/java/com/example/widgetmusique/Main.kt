@@ -14,6 +14,7 @@ import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
@@ -306,15 +307,17 @@ class MusicWidgetProvider : AppWidgetProvider() {
                 setViewVisibility(R.id.btn_prev, if (showPrev) View.VISIBLE else View.GONE)
                 setViewVisibility(R.id.btn_next, if (showNext) View.VISIBLE else View.GONE)
 
-                setViewLayoutWidth(R.id.btn_prev, btnSizeDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
-                setViewLayoutHeight(R.id.btn_prev, btnSizeDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setViewLayoutWidth(R.id.btn_prev, btnSizeDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+                    setViewLayoutHeight(R.id.btn_prev, btnSizeDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
 
-                val mainBtnSize = (btnSizeDp + 6).toFloat()
-                setViewLayoutWidth(R.id.btn_play_pause, mainBtnSize, TypedValue.COMPLEX_UNIT_DIP)
-                setViewLayoutHeight(R.id.btn_play_pause, mainBtnSize, TypedValue.COMPLEX_UNIT_DIP)
+                    val mainBtnSize = (btnSizeDp + 6).toFloat()
+                    setViewLayoutWidth(R.id.btn_play_pause, mainBtnSize, TypedValue.COMPLEX_UNIT_DIP)
+                    setViewLayoutHeight(R.id.btn_play_pause, mainBtnSize, TypedValue.COMPLEX_UNIT_DIP)
 
-                setViewLayoutWidth(R.id.btn_next, btnSizeDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
-                setViewLayoutHeight(R.id.btn_next, btnSizeDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+                    setViewLayoutWidth(R.id.btn_next, btnSizeDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+                    setViewLayoutHeight(R.id.btn_next, btnSizeDp.toFloat(), TypedValue.COMPLEX_UNIT_DIP)
+                }
 
                 setOnClickPendingIntent(R.id.btn_prev, getPendingIntent(context, ACTION_PREV, 1))
                 setOnClickPendingIntent(R.id.btn_play_pause, getPendingIntent(context, ACTION_PLAY_PAUSE, 2))
