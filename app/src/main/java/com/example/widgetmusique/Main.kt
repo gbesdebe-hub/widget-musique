@@ -290,11 +290,17 @@ class MusicWidgetProvider : AppWidgetProvider() {
                 Color.blue(bgBaseColor)
             )
 
+            val cornerRadiusDp = prefs.getInt("corner_radius", 16).coerceIn(0, 50).toFloat()
             val btnSizeDp = prefs.getInt("btn_size", 40)
             val fontSizeSp = prefs.getInt("font_size", 15).toFloat()
 
             val views = RemoteViews(context.packageName, R.layout.widget_music).apply {
                 setInt(R.id.widget_root, "setBackgroundColor", finalBgColor)
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    setBoolean(R.id.widget_root, "setClipToOutline", cornerRadiusDp > 0f)
+                    setViewOutlinePreferredRadius(R.id.widget_root, cornerRadiusDp, TypedValue.COMPLEX_UNIT_DIP)
+                }
 
                 setViewVisibility(R.id.tv_app_name, if (showAppName) View.VISIBLE else View.GONE)
                 setTextViewText(R.id.tv_app_name, appName)
@@ -536,6 +542,27 @@ class MainActivity : AppCompatActivity() {
         }
         root.addView(alphaLabel)
         root.addView(seekAlpha)
+
+        val cornerLabel = TextView(this).apply {
+            val cur = prefs.getInt("corner_radius", 16)
+            text = "Arrondi des angles : $cur dp (0 = angle droit, 50 = quart de cercle)"
+            setPadding(0, 20, 0, 8)
+        }
+        val seekCorner = SeekBar(this).apply {
+            max = 50
+            progress = prefs.getInt("corner_radius", 16)
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    cornerLabel.text = "Arrondi des angles : $p dp (0 = angle droit, 50 = quart de cercle)"
+                    prefs.edit().putInt("corner_radius", p).apply()
+                    MusicWidgetProvider.updateAllWidgets(this@MainActivity)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        root.addView(cornerLabel)
+        root.addView(seekCorner)
 
         root.addView(makeColorPicker("Couleur du fond", "color_bg", prefs))
         root.addView(makeColorPicker("Couleur des boutons", "color_buttons", prefs))
