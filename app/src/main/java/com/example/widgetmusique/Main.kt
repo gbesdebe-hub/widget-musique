@@ -30,7 +30,46 @@ import android.widget.RemoteViews
 import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+
+object AllowedAppsStore {
+    private const val PREFS = "MusicWidgetPrefs"
+    private const val KEY_ALLOWED = "allowed_packages"
+    private const val KEY_CONFIGURED = "allowed_packages_configured"
+
+    val defaultBlocked = setOf(
+        "com.twitter.android",
+        "com.x.android"
+    )
+
+    fun isConfigured(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .getBoolean(KEY_CONFIGURED, false)
+    }
+
+    fun isAllowed(context: Context, packageName: String): Boolean {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_CONFIGURED, false)) {
+            return packageName !in defaultBlocked
+        }
+        val saved = prefs.getStringSet(KEY_ALLOWED, emptySet()) ?: emptySet()
+        return packageName in saved
+    }
+
+    fun getSelectedPackages(context: Context): Set<String> {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return prefs.getStringSet(KEY_ALLOWED, emptySet())?.toSet() ?: emptySet()
+    }
+
+    fun saveSelectedPackages(context: Context, packages: Set<String>) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_CONFIGURED, true)
+            .putStringSet(KEY_ALLOWED, packages.toSet())
+            .apply()
+    }
+}
 
 object SessionTracker {
     private val callbacks = mutableMapOf<MediaSession.Token, MediaController.Callback>()
@@ -42,7 +81,9 @@ object SessionTracker {
     }
 
     fun syncSessions(context: Context, list: List<MediaController>?) {
-        val currentList = list ?: emptyList()
+        val currentList = (list ?: emptyList()).filter {
+            AllowedAppsStore.isAllowed(context, it.packageName)
+        }
         val currentTokens = currentList.map { it.sessionToken }.toSet()
 
         val removedTokens = controllers.keys.filter { it !in currentTokens }
@@ -104,6 +145,16 @@ object SessionTracker {
         evaluateAndSave(context)
     }
 
+    fun refreshFromSystem(context: Context) {
+        try {
+            val mgr = context.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+            val comp = ComponentName(context, MusicListenerService::class.java)
+            syncSessions(context, mgr.getActiveSessions(comp))
+        } catch (_: Exception) {
+            evaluateAndSave(context)
+        }
+    }
+
     fun getBestController(context: Context): MediaController? {
         if (controllers.isEmpty()) {
             try {
@@ -117,7 +168,9 @@ object SessionTracker {
             }
         }
 
-        val list = controllers.values.toList()
+        val list = controllers.values.filter {
+            AllowedAppsStore.isAllowed(context, it.packageName)
+        }
         if (list.isEmpty()) return null
 
         val playing = list.firstOrNull { isPlayingState(it.playbackState?.state) }
@@ -126,7 +179,9 @@ object SessionTracker {
             return playing
         }
 
-        val focused = lastFocusedToken?.let { controllers[it] }
+        val focused = lastFocusedToken?.let { token ->
+            controllers[token]?.takeIf { AllowedAppsStore.isAllowed(context, it.packageName) }
+        }
         if (focused != null) return focused
 
         return null
@@ -400,16 +455,18 @@ class MusicWidgetProvider : AppWidgetProvider() {
             }
         } else if (action == ACTION_PLAY_PAUSE) {
             val pkg = prefs.getString("last_package", null)
-            val keyDown = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
-                setPackage(pkg)
-                putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
+            if (pkg != null && AllowedAppsStore.isAllowed(context, pkg)) {
+                val keyDown = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+                    setPackage(pkg)
+                    putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY))
+                }
+                val keyUp = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
+                    setPackage(pkg)
+                    putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
+                }
+                context.sendBroadcast(keyDown)
+                context.sendBroadcast(keyUp)
             }
-            val keyUp = Intent(Intent.ACTION_MEDIA_BUTTON).apply {
-                setPackage(pkg)
-                putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY))
-            }
-            context.sendBroadcast(keyDown)
-            context.sendBroadcast(keyUp)
         }
     }
 }
@@ -444,6 +501,14 @@ class MainActivity : AppCompatActivity() {
             }
         }
         root.addView(btnPerm)
+
+        val btnSelectApps = Button(this).apply {
+            text = "2. Sélectionner les applis musique lues"
+            setOnClickListener {
+                showAllowedAppsDialog()
+            }
+        }
+        root.addView(btnSelectApps)
 
         root.addView(makeSectionTitle("Affichage & Boutons"))
 
@@ -570,6 +635,78 @@ class MainActivity : AppCompatActivity() {
 
         scroll.addView(root)
         setContentView(scroll)
+    }
+
+    private fun showAllowedAppsDialog() {
+        val pm = packageManager
+
+        val mediaPackages = queryIntentPackages(
+            pm,
+            Intent("android.media.browse.MediaBrowserService")
+        )
+        val launcherPackages = queryIntentPackages(
+            pm,
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        )
+
+        val allPackages = (mediaPackages + launcherPackages)
+            .filter { it != packageName }
+            .distinct()
+
+        val entries = allPackages.mapNotNull { pkg ->
+            runCatching {
+                val appInfo = pm.getApplicationInfo(pkg, 0)
+                val label = pm.getApplicationLabel(appInfo).toString()
+                Triple(pkg, label, pkg in mediaPackages)
+            }.getOrNull()
+        }.sortedWith(
+            compareByDescending<Triple<String, String, Boolean>> { it.third }
+                .thenBy { it.second.lowercase() }
+        )
+
+        val configured = AllowedAppsStore.isConfigured(this)
+        val saved = AllowedAppsStore.getSelectedPackages(this)
+        val checked = BooleanArray(entries.size) { index ->
+            val (pkg, _, isMediaApp) = entries[index]
+            if (configured) {
+                pkg in saved
+            } else {
+                isMediaApp && pkg !in AllowedAppsStore.defaultBlocked
+            }
+        }
+
+        val labels = entries.map { (pkg, label, isMediaApp) ->
+            if (isMediaApp) "$label ($pkg)" else label
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Applis lues par le widget")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton("Enregistrer") { _, _ ->
+                val selected = entries
+                    .filterIndexed { index, _ -> checked[index] }
+                    .map { it.first }
+                    .toSet()
+                AllowedAppsStore.saveSelectedPackages(this, selected)
+                SessionTracker.refreshFromSystem(this)
+            }
+            .setNegativeButton("Annuler", null)
+            .show()
+    }
+
+    private fun queryIntentPackages(pm: PackageManager, intent: Intent): Set<String> {
+        val resolved = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentServices(intent, PackageManager.ResolveInfoFlags.of(0L)) +
+                pm.queryIntentActivities(intent, PackageManager.ResolveInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentServices(intent, 0) + pm.queryIntentActivities(intent, 0)
+        }
+        return resolved.mapNotNull {
+            it.serviceInfo?.packageName ?: it.activityInfo?.packageName
+        }.toSet()
     }
 
     private fun makeSectionTitle(title: String): TextView {
